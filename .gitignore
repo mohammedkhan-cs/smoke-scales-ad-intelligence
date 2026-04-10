@@ -1,0 +1,5 @@
+.env
+ppf_ads.csv
+*.pdf
+__pycache__/
+.DS_Store
