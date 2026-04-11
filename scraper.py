@@ -1,4 +1,6 @@
 import asyncio
+import os
+import requests
 import pandas as pd
 from playwright.async_api import async_playwright
 from bs4 import BeautifulSoup
@@ -9,6 +11,7 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from datetime import datetime
+from dotenv import load_dotenv
 
 # ── Config ─────────────────────────────────────────────────────────────────
 KEYWORD = "paint protection film"
@@ -34,7 +37,7 @@ def S(name, **kw):
 # STEP 1 — SCRAPE
 # ══════════════════════════════════════════════════════
 async def scrape(keyword, country, scrolls):
-    print(f"\n[1/3] Scraping Meta Ad Library...")
+    print(f"\n[1/4] Scraping Meta Ad Library...")
     print(f"      Keyword : {keyword}")
     print(f"      Country : {country}\n")
 
@@ -102,7 +105,7 @@ async def scrape(keyword, country, scrolls):
 # STEP 2 — ANALYZE
 # ══════════════════════════════════════════════════════
 def analyze(df):
-    print("\n[2/3] Analyzing data...")
+    print("\n[2/4] Analyzing data...")
     df       = df[df["page_name"] != "N/A"].copy()
     all_copy = " ".join(df["ad_copy"].fillna("").tolist()).lower()
 
@@ -142,10 +145,49 @@ def analyze(df):
 
 
 # ══════════════════════════════════════════════════════
-# STEP 3 — PDF (single page)
+# STEP 3 — AI AD COPY GENERATION (Gemini REST API)
 # ══════════════════════════════════════════════════════
-def generate_pdf(total_ads, total_advertisers, top_advertisers, sorted_angles, gap_rows, keyword, country):
-    print("\n[3/3] Generating PDF report...")
+def generate_ad_copy(sorted_angles, gap_rows):
+    print("\n[3/4] Generating AI ad copy...")
+    load_dotenv()
+    api_key    = os.getenv("GEMINI_API_KEY")
+    top_angles = [a[0] for a in sorted_angles[:3]]
+    gaps       = [g[0] for g in gap_rows if "UNDERUSED" in g[2]][:3]
+
+    prompt = f"""You are an expert direct response copywriter for automotive services.
+
+Based on this competitor ad intelligence data:
+- Most proven copy angles in the market: {", ".join(top_angles)}
+- Underused angles (opportunities): {", ".join(gaps)}
+
+Write 3 short Facebook ad scripts for a paint protection film (PPF) shop.
+Each ad should use a proven angle to hook attention, include an underused angle as a differentiator, be 3-4 sentences max, and end with a clear CTA.
+
+Format exactly like this:
+AD 1:
+[ad copy here]
+
+AD 2:
+[ad copy here]
+
+AD 3:
+[ad copy here]
+
+Only output the 3 ads, nothing else."""
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    body = {"contents": [{"parts": [{"text": prompt}]}]}
+    resp = requests.post(url, json=body)
+    text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+    print("      AI copy generated.")
+    return text.strip()
+
+
+# ══════════════════════════════════════════════════════
+# STEP 4 — PDF (single page)
+# ══════════════════════════════════════════════════════
+def generate_pdf(total_ads, total_advertisers, top_advertisers, sorted_angles, gap_rows, keyword, country, ai_copy=""):
+    print("\n[4/4] Generating PDF report...")
 
     date_str = datetime.today().strftime("%B %d, %Y")
     filename = f"smoke_scales_report_{datetime.today().strftime('%Y%m%d')}.pdf"
@@ -303,11 +345,38 @@ def generate_pdf(total_ads, total_advertisers, top_advertisers, sorted_angles, g
     story.append(ftbl)
     story.append(Spacer(1, 4))
 
+    # AI GENERATED AD COPY
+    if ai_copy:
+        story.append(Paragraph("AI-GENERATED AD COPY — READY TO RUN", S_SEC))
+        story.append(HRFlowable(width="100%", thickness=0.5, color=GREY, spaceAfter=1))
+        ai_rows = []
+        for block in ai_copy.strip().split("\n\n"):
+            if block.strip():
+                lines = block.strip().split("\n", 1)
+                label = lines[0].strip() if len(lines) > 0 else ""
+                copy  = lines[1].strip() if len(lines) > 1 else ""
+                ai_rows.append([
+                    Paragraph(f"<b>{label}</b>", S("al", fontSize=8, textColor=WHITE, fontName="Helvetica-Bold", leading=11)),
+                    Paragraph(copy, S("ac", fontSize=8, textColor=OFFWHT, fontName="Helvetica", leading=12)),
+                ])
+        if ai_rows:
+            ai_tbl = Table(ai_rows, colWidths=[0.8*inch, 6.7*inch])
+            ai_tbl.setStyle(TableStyle([
+                ("VALIGN",        (0,0), (-1,-1), "TOP"),
+                ("TOPPADDING",    (0,0), (-1,-1), 3),
+                ("BOTTOMPADDING", (0,0), (-1,-1), 3),
+                ("LEFTPADDING",   (0,0), (-1,-1), 8),
+                ("ROWBACKGROUNDS",(0,0), (-1,-1), [DARK, DARKGRY]),
+                ("LINEAFTER",     (0,0), (0,-1),  0.5, GREY),
+            ]))
+            story.append(ai_tbl)
+            story.append(Spacer(1, 4))
+
     # FOOTER
     footer = Table([[
         Paragraph("Built by <b>Smoke Scales Ad Intelligence</b> — live competitor data, not guesswork.",
             S("ft", fontSize=7, textColor=LTGREY, fontName="Helvetica", leading=10)),
-        Paragraph(f"Data pulled {date_str} via Meta Ad Library",
+        Paragraph(f"Data pulled {date_str} via Meta Ad Library + Gemini AI",
             S("ft2", fontSize=7, textColor=LTGREY, fontName="Helvetica", leading=10, alignment=TA_CENTER)),
     ]], colWidths=[3.7*inch, 3.8*inch])
     footer.setStyle(TableStyle([
@@ -333,7 +402,8 @@ async def main():
 
     df = await scrape(KEYWORD, COUNTRY, SCROLLS)
     df, total_ads, total_advertisers, top_advertisers, sorted_angles, gap_rows = analyze(df)
-    filename = generate_pdf(total_ads, total_advertisers, top_advertisers, sorted_angles, gap_rows, KEYWORD, COUNTRY)
+    ai_copy  = generate_ad_copy(sorted_angles, gap_rows)
+    filename = generate_pdf(total_ads, total_advertisers, top_advertisers, sorted_angles, gap_rows, KEYWORD, COUNTRY, ai_copy)
 
     print("\n" + "=" * 50)
     print(f"  DONE. Open: {filename}")
